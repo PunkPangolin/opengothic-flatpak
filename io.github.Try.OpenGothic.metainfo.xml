@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.Try.OpenGothic</id>
+  <name>OpenGothic</name>
+  <summary>Play Gothic and Gothic II with a modern engine</summary>
+  <developer id="io.github.try">
+    <name>Try</name>
+  </developer>
+  <launchable type="desktop-id">io.github.Try.OpenGothic.desktop</launchable>
+  <description>
+    <p>OpenGothic is an open source engine for the role-playing games Gothic and Gothic II. It makes the original games work on modern systems and aims to be compatible with the original game data and mods.</p>
+    <p>Gothic II: Night of the Raven is the main target. Classic Gothic II is supported as well, while Gothic is not officially supported yet.</p>
+    <p>The original game files are required and not included. Select your installation folder in the launcher to start playing.</p>
+  </description>
+  <categories>
+    <category>Game</category>
+    <category>RolePlaying</category>
+  </categories>
+  <content_rating type="oars-1.1">
+    <content_attribute id="violence-realistic">intense</content_attribute>
+    <content_attribute id="violence-bloodshed">mild</content_attribute>
+    <content_attribute id="violence-desecration">intense</content_attribute>
+    <content_attribute id="violence-slavery">moderate</content_attribute>
+    <content_attribute id="drugs-alcohol">moderate</content_attribute>
+    <content_attribute id="drugs-narcotics">moderate</content_attribute>
+    <content_attribute id="drugs-tobacco">moderate</content_attribute>
+    <content_attribute id="sex-nudity">mild</content_attribute>
+    <content_attribute id="sex-themes">intense</content_attribute>
+    <content_attribute id="language-profanity">intense</content_attribute>
+    <content_attribute id="language-humor">moderate</content_attribute>
+    <content_attribute id="language-discrimination">intense</content_attribute>
+  </content_rating>
+  <url type="homepage">https://github.com/Try/OpenGothic</url>
+  <url type="bugtracker">https://github.com/Try/OpenGothic/issues</url>
+  <project_license>MIT</project_license>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Screenshot of the game</caption>
+      <image>https://raw.githubusercontent.com/Try/OpenGothic/opengothic-v1.0.4259/scr0.png</image>
+    </screenshot>
+  </screenshots>
+  <metadata_license>MIT</metadata_license>
+  <releases>
+    <release version="1.0.4259" date="2026-12-10"/>
+  </releases>
+  <requires>
+    <display_length compare="ge">768</display_length>
+  </requires>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+</component>

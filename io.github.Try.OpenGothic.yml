@@ -1,0 +1,44 @@
+id: io.github.Try.OpenGothic
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+command: opengothic-launcher
+finish-args:
+  - --socket=x11
+  - --share=ipc
+  - --device=dri
+  - --socket=pulseaudio
+
+modules:
+  - name: opengothic
+    buildsystem: cmake-ninja
+    make-args:
+      - Gothic2Notr
+    no-make-install: true
+    post-install:
+      - install -Dm755 opengothic/Gothic2Notr -t ${FLATPAK_DEST}/bin
+    sources:
+      - type: git
+        url: https://github.com/Try/OpenGothic.git
+        tag: opengothic-v1.0.4259
+        commit: baa84ecf9faa069b89453da383d89997753433c0
+        x-checker-data:
+          type: git
+          tag-pattern: ^opengothic-v[0-9.]+$
+
+  - name: launcher
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 opengothic-launcher -t /app/bin
+      - install -Dm644 ${FLATPAK_ID}.desktop -t /app/share/applications
+      - install -Dm644 ${FLATPAK_ID}.metainfo.xml -t /app/share/metainfo
+      - install -Dm644 ${FLATPAK_ID}.png -t /app/share/icons/hicolor/256x256/apps
+    sources:
+      - type: file
+        path: opengothic-launcher
+      - type: file
+        path: io.github.Try.OpenGothic.desktop
+      - type: file
+        path: io.github.Try.OpenGothic.metainfo.xml
+      - type: file
+        path: io.github.Try.OpenGothic.png

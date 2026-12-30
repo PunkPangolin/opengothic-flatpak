@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=OpenGothic
+GenericName=Role-Playing Game
+Comment=Play Gothic and Gothic II with a modern engine
+Exec=opengothic-launcher
+Icon=io.github.Try.OpenGothic
+Terminal=false
+Categories=Game;RolePlaying;
+Keywords=Gothic;RPG;Raven;
+StartupNotify=true

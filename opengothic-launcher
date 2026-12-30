@@ -1,0 +1,379 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Minimal GTK4 launcher for OpenGothic.
+
+Runs: Gothic2Notr -g <game folder> -g1|-g2c|-g2
+
+OpenGothic writes saves, Gothic.ini and its logs to the working directory, so
+the save folder is applied by starting the engine inside that folder.
+"""
+
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
+
+APP_ID = "io.github.Try.OpenGothic"
+ENGINE = os.environ.get("OPENGOTHIC_BINARY", "Gothic2Notr")
+
+# (engine flag without the dash, label). Also names the save folders.
+GAMES = [
+    ("g1", "Gothic"),
+    ("g2c", "Gothic II (classic)"),
+    ("g2", "Gothic II: Night of the Raven"),
+]
+GAME_IDS = [game_id for game_id, _ in GAMES]
+DEFAULT_GAME = "g2"  # the engine's main target
+
+CONFIG_FILE = Path(GLib.get_user_config_dir()) / "opengothic" / "launcher.json"
+
+
+def default_save_dir(game_id):
+    """In Flatpak: ~/.var/app/<app id>/data/opengothic/<game>."""
+    return str(Path(GLib.get_user_data_dir()) / "opengothic" / game_id)
+
+
+def find_nocase(root, *parts):
+    """Resolve a sub-directory ignoring case, as the engine does."""
+    path = Path(root)
+    for part in parts:
+        try:
+            path = next(
+                p for p in path.iterdir()
+                if p.name.lower() == part.lower() and p.is_dir()
+            )
+        except (StopIteration, OSError):
+            return None
+    return path
+
+
+def is_game_dir(path):
+    """Same three checks as CommandLine::validateGothicPath()."""
+    return bool(path) and all(
+        find_nocase(path, *parts)
+        for parts in (
+            ("Data",),
+            ("_work", "Data"),
+            ("_work", "Data", "Scripts", "_compiled"),
+        )
+    )
+
+
+def prepare_save_dir(path):
+    """Create the folder and prove it is writable. Raises OSError if not."""
+    os.makedirs(path, exist_ok=True)
+    with tempfile.TemporaryFile(dir=path):
+        pass
+
+
+def display_path(path):
+    """Show the real location of folders shared through the document portal."""
+    try:
+        raw = os.getxattr(path, "user.document-portal.host-path")
+        path = raw.rstrip(b"\0").decode("utf-8", "replace")
+    except OSError:
+        if "/doc/" in path and path.startswith("/run/"):
+            return os.path.basename(path)
+    home = os.path.expanduser("~")
+    if path == home or path.startswith(home + "/"):
+        path = "~" + path[len(home):]
+    return path
+
+
+class Settings:
+    def __init__(self):
+        self.game = DEFAULT_GAME
+        self.game_dirs = {}
+        self.save_dirs = {}  # only holds folders that differ from the default
+        try:
+            data = json.loads(CONFIG_FILE.read_text("utf-8"))
+            if data.get("game") in GAME_IDS:
+                self.game = data["game"]
+            self.game_dirs = self._paths(data.get("game_dirs"))
+            self.save_dirs = self._paths(data.get("save_dirs"))
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, AttributeError) as err:
+            print(f"Ignoring unreadable settings: {err}", file=sys.stderr)
+
+    @staticmethod
+    def _paths(value):
+        if not isinstance(value, dict):
+            return {}
+        return {
+            k: v for k, v in value.items()
+            if k in GAME_IDS and isinstance(v, str)
+        }
+
+    def save(self):
+        data = {
+            "game": self.game,
+            "game_dirs": self.game_dirs,
+            "save_dirs": self.save_dirs,
+        }
+        try:
+            CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+            tmp = CONFIG_FILE.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, indent=2) + "\n", "utf-8")
+            tmp.replace(CONFIG_FILE)
+        except OSError as err:
+            print(f"Could not store settings: {err}", file=sys.stderr)
+
+    def game_dir(self, game_id):
+        return self.game_dirs.get(game_id, "")
+
+    def save_dir(self, game_id):
+        return self.save_dirs.get(game_id) or default_save_dir(game_id)
+
+
+class LauncherWindow(Adw.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(
+            application=app, title="OpenGothic",
+            default_width=560, default_height=400,
+        )
+        self.settings = Settings()
+
+        self.game_row = Adw.ComboRow(
+            title="Game",
+            model=Gtk.StringList.new([label for _, label in GAMES]),
+            selected=GAME_IDS.index(self.settings.game),
+        )
+
+        self.dir_row = Adw.ActionRow(title="Game folder", subtitle_lines=2)
+        self._add_button(self.dir_row, "document-open-symbolic",
+                         "Choose game folder", self.choose_game_dir)
+
+        self.save_row = Adw.ActionRow(title="Save folder", subtitle_lines=2)
+        self.reset_button = self._add_button(
+            self.save_row, "edit-undo-symbolic",
+            "Use default save folder", self.reset_save_dir)
+        self._add_button(self.save_row, "document-open-symbolic",
+                         "Choose save folder", self.choose_save_dir)
+
+        group = Adw.PreferencesGroup()
+        for row in (self.game_row, self.dir_row, self.save_row):
+            row.set_use_markup(False)  # paths may contain "&" or "<"
+            group.add(row)
+
+        open_saves = Gtk.Button(label="Open Save Folder",
+                                halign=Gtk.Align.CENTER)
+        open_saves.add_css_class("flat")
+        open_saves.connect("clicked", self.open_save_dir)
+
+        self.play_button = Gtk.Button(label="Play", halign=Gtk.Align.CENTER)
+        self.play_button.add_css_class("pill")
+        self.play_button.add_css_class("suggested-action")
+        self.play_button.connect("clicked", self.play)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18,
+                      margin_top=18, margin_bottom=24,
+                      margin_start=12, margin_end=12)
+        for child in (group, self.play_button, open_saves):
+            box.append(child)
+
+        view = Adw.ToolbarView(content=Adw.Clamp(child=box))
+        view.add_top_bar(Adw.HeaderBar())
+        self.toasts = Adw.ToastOverlay(child=view)
+        self.set_content(self.toasts)
+
+        self.game_row.connect("notify::selected", self.on_game_changed)
+        self.refresh()
+
+    @staticmethod
+    def _add_button(row, icon, tooltip, callback):
+        button = Gtk.Button(icon_name=icon, tooltip_text=tooltip,
+                            valign=Gtk.Align.CENTER)
+        button.add_css_class("flat")
+        button.update_property([Gtk.AccessibleProperty.LABEL], [tooltip])
+        button.connect("clicked", callback)
+        row.add_suffix(button)
+        return button
+
+    @property
+    def game(self):
+        return GAME_IDS[self.game_row.get_selected()]
+
+    def toast(self, text):
+        self.toasts.add_toast(Adw.Toast(title=text, use_markup=False))
+
+    def refresh(self):
+        path = self.settings.game_dir(self.game)
+        valid = is_game_dir(path)
+        if valid:
+            self.dir_row.set_subtitle(display_path(path))
+        elif path:
+            self.dir_row.set_subtitle(
+                "No longer available, please choose it again")
+        else:
+            self.dir_row.set_subtitle(
+                "Choose the folder that contains “Data” and “_work”")
+        self.play_button.set_sensitive(valid)
+
+        custom = self.game in self.settings.save_dirs
+        text = display_path(self.settings.save_dir(self.game))
+        self.save_row.set_subtitle(text if custom else f"{text} (default)")
+        self.reset_button.set_visible(custom)
+
+    def on_game_changed(self, *_args):
+        self.settings.game = self.game
+        self.settings.save()
+        self.refresh()
+
+    # Folder selection. In Flatpak this goes through the document portal, so
+    # no static filesystem permission is needed.
+
+    def _choose(self, title, current, on_chosen):
+        dialog = Gtk.FileDialog(title=title, modal=True)
+        if current and os.path.isdir(current):
+            dialog.set_initial_folder(Gio.File.new_for_path(current))
+
+        def done(dlg, result):
+            try:
+                folder = dlg.select_folder_finish(result)
+            except GLib.Error as err:
+                if not (err.matches(Gtk.dialog_error_quark(),
+                                    Gtk.DialogError.DISMISSED)
+                        or err.matches(Gtk.dialog_error_quark(),
+                                       Gtk.DialogError.CANCELLED)):
+                    self.toast(f"Could not choose folder: {err.message}")
+                return
+            if folder.get_path():
+                on_chosen(folder.get_path())
+            else:
+                self.toast("Only local folders are supported")
+
+        dialog.select_folder(self, None, done)
+
+    def choose_game_dir(self, _button):
+        self._choose("Choose Game Folder", self.settings.game_dir(self.game),
+                     self.set_game_dir)
+
+    def set_game_dir(self, path):
+        if not is_game_dir(path):
+            self.toast("Not a Gothic folder: “Data” or compiled scripts "
+                       "in “_work” are missing")
+            return
+        self.settings.game_dirs[self.game] = path
+        self.settings.save()
+        self.refresh()
+
+    def choose_save_dir(self, _button):
+        self._choose("Choose Save Folder", self.settings.save_dir(self.game),
+                     self.set_save_dir)
+
+    def set_save_dir(self, path):
+        for other, label in GAMES:
+            if other != self.game and os.path.realpath(path) == \
+                    os.path.realpath(self.settings.save_dir(other)):
+                # All games use the same file names: save_slot_<n>.sav
+                self.toast(f"Already used by {label}")
+                return
+        try:
+            prepare_save_dir(path)
+        except OSError as err:
+            self.toast(f"Cannot write to this folder: {err.strerror}")
+            return
+        self.settings.save_dirs[self.game] = path
+        self.settings.save()
+        self.refresh()
+
+    def reset_save_dir(self, _button):
+        self.settings.save_dirs.pop(self.game, None)
+        self.settings.save()
+        self.refresh()
+
+    def open_save_dir(self, _button=None):
+        path = self.settings.save_dir(self.game)
+        try:
+            prepare_save_dir(path)
+        except OSError as err:
+            self.toast(f"Cannot open save folder: {err.strerror}")
+            return
+
+        def done(launcher, result):
+            try:
+                launcher.launch_finish(result)
+            except GLib.Error as err:
+                self.toast(f"Cannot open save folder: {err.message}")
+
+        Gtk.FileLauncher.new(Gio.File.new_for_path(path)).launch(
+            self, None, done)
+
+    # Running the engine
+
+    def play(self, _button):
+        game_dir = self.settings.game_dir(self.game)
+        save_dir = self.settings.save_dir(self.game)
+        if not is_game_dir(game_dir):
+            self.refresh()
+            return
+        try:
+            prepare_save_dir(save_dir)
+        except OSError as err:
+            self.toast(f"Cannot write to save folder: {err.strerror}")
+            return
+
+        launcher = Gio.SubprocessLauncher.new(Gio.SubprocessFlags.NONE)
+        launcher.set_cwd(save_dir)
+        try:
+            process = launcher.spawnv(
+                [ENGINE, "-g", game_dir, f"-{self.game}"])
+        except GLib.Error as err:
+            self.show_failure(err.message)
+            return
+        # Stay alive but hidden, so that a failed start can be reported.
+        self.set_visible(False)
+        process.wait_check_async(None, self.on_engine_exit)
+
+    def on_engine_exit(self, process, result):
+        try:
+            process.wait_check_finish(result)
+        except GLib.Error as err:
+            self.present()
+            self.show_failure(err.message)
+            return
+        self.close()
+
+    def show_failure(self, reason):
+        dialog = Adw.AlertDialog(
+            heading="OpenGothic Stopped Unexpectedly",
+            body=f"{reason}\n\nDetails may be in “log.txt” or “crash.log” "
+                 "in the save folder.",
+        )
+        dialog.add_response("close", "Close")
+        dialog.add_response("open", "Open Save Folder")
+        dialog.set_close_response("close")
+
+        def respond(_dialog, response):
+            if response == "open":
+                self.open_save_dir()
+
+        dialog.connect("response", respond)
+        dialog.present(self)
+
+
+class LauncherApp(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID)
+
+    def do_activate(self):
+        window = self.get_active_window() or next(
+            iter(self.get_windows()), None)
+        if window is None:
+            window = LauncherWindow(self)
+        elif not window.get_visible():
+            return  # the game is running
+        window.present()
+
+
+if __name__ == "__main__":
+    GLib.set_application_name("OpenGothic")
+    sys.exit(LauncherApp().run(sys.argv))
